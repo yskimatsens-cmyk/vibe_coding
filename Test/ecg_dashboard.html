@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ECG Monitoring Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #000814;
+            color: #00ff41;
+            font-family: 'Monaco', 'Menlo', monospace;
+            overflow: hidden;
+        }
+
+        .ecg-monitor {
+            position: relative;
+            width: 100%;
+            height: 120px;
+            background: linear-gradient(180deg, #0a1428 0%, #000814 100%);
+            border: 1px solid #00ff41;
+            border-radius: 4px;
+            overflow: hidden;
+            box-shadow: 0 0 10px rgba(0, 255, 65, 0.3), inset 0 0 10px rgba(0, 255, 65, 0.1);
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        .vital-sign {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 12px;
+            padding: 6px 12px;
+            background: rgba(0, 255, 65, 0.1);
+            border: 1px solid rgba(0, 255, 65, 0.3);
+            border-radius: 3px;
+            margin: 4px 0;
+        }
+
+        .vital-label {
+            color: #888;
+            min-width: 35px;
+        }
+
+        .vital-value {
+            color: #00ff41;
+            font-weight: bold;
+            font-size: 14px;
+            min-width: 50px;
+        }
+
+        .status-indicator {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #00ff41;
+            animation: pulse 1s infinite;
+        }
+
+        .status-indicator.warning {
+            background: #ffff00;
+            animation: pulse-warning 0.5s infinite;
+        }
+
+        .status-indicator.critical {
+            background: #ff0000;
+            animation: pulse-critical 0.3s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.3; }
+        }
+
+        @keyframes pulse-warning {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        @keyframes pulse-critical {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.2; }
+        }
+
+        .grid-line {
+            position: absolute;
+            background: rgba(0, 255, 65, 0.1);
+        }
+
+        .header-gradient {
+            background: linear-gradient(90deg, rgba(0, 255, 65, 0.2) 0%, rgba(0, 255, 65, 0.05) 100%);
+        }
+
+        .patient-id {
+            color: #0ff;
+            text-shadow: 0 0 10px rgba(0, 255, 200, 0.5);
+        }
+
+        .alarms {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            z-index: 50;
+            max-width: 300px;
+        }
+
+        .alarm-item {
+            background: rgba(255, 0, 0, 0.1);
+            border-left: 3px solid #ff0000;
+            padding: 12px;
+            margin-bottom: 10px;
+            border-radius: 3px;
+            color: #ff6666;
+            font-size: 12px;
+            animation: slideIn 0.5s ease-out;
+        }
+
+        @keyframes slideIn {
+            from {
+                transform: translateX(100%);
+                opacity: 0;
+            }
+            to {
+                transform: translateX(0);
+                opacity: 1;
+            }
+        }
+
+        .time-display {
+            color: #00ff41;
+            font-size: 12px;
+            text-align: right;
+            padding: 10px;
+            border-bottom: 1px solid rgba(0, 255, 65, 0.2);
+        }
+
+        @keyframes flicker {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.7; }
+        }
+
+        .monitoring {
+            animation: flicker 3s infinite;
+        }
+    </style>
+</head>
+<body>
+    <!-- System Header -->
+    <div class="header-gradient border-b border-green-900 px-6 py-4">
+        <div class="flex justify-between items-center">
+            <div>
+                <h1 class="text-2xl font-bold patient-id">🏥 CARDIAC MONITORING SYSTEM v4.2</h1>
+                <p class="text-xs text-gray-600 mt-1">Real-time ECG Acquisition & Analysis Platform</p>
+            </div>
+            <div class="time-display">
+                <div id="system-time">--:--:--</div>
+                <div class="text-green-700">ONLINE</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Alarm Panel -->
+    <div class="alarms" id="alarmPanel"></div>
+
+    <!-- Main Grid -->
+    <div class="p-6 space-y-4" style="height: calc(100vh - 120px); overflow-y: auto;">
+        
+        <!-- Status Bar -->
+        <div class="grid grid-cols-4 gap-4 mb-6">
+            <div class="bg-gray-900 border border-green-900 p-4 rounded">
+                <div class="text-xs text-gray-600">Active Monitors</div>
+                <div class="text-xl font-bold text-green-400">12/12</div>
+            </div>
+            <div class="bg-gray-900 border border-green-900 p-4 rounded">
+                <div class="text-xs text-gray-600">System Status</div>
+                <div class="text-xl font-bold text-green-400 monitoring">● MONITORING</div>
+            </div>
+            <div class="bg-gray-900 border border-yellow-900 p-4 rounded">
+                <div class="text-xs text-gray-600">Warnings</div>
+                <div class="text-xl font-bold text-yellow-400" id="warningCount">0</div>
+            </div>
+            <div class="bg-gray-900 border border-red-900 p-4 rounded">
+                <div class="text-xs text-gray-600">Critical Alerts</div>
+                <div class="text-xl font-bold text-red-400" id="criticalCount">0</div>
+            </div>
+        </div>
+
+        <!-- ECG Grid (12 Monitors) -->
+        <div class="grid grid-cols-3 gap-4">
+            <!-- Patient 1 -->
+            <div class="bg-gray-950 border border-green-900 rounded p-4">
+                <div class="flex justify-between items-center mb-3">
+                    <div>
+                        <div class="patient-id font-bold text-sm">Patient 001</div>
+                        <div class="text-xs text-gray-600">Bed A1</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="status-indicator"></div>
+                    </div>
+                </div>
+                <div class="ecg-monitor mb-2">
+                    <canvas id="ecg-0"></canvas>
+                </div>
+                <div class="space-y-1">
+                    <div class="vital-sign">
+                        <span class="vital-label">HR:</span>
+                        <span class="vital-value" data-vital="hr-0">72</span>
+                        <span class="text-xs text-gray-600">bpm</span>
+                    </div>
+                    <div class="vital-sign">
+                        <span class="vital-label">SpO₂:</span>
+                        <span class="vital-value" data-vital="spo2-0">98</span>
+                        <span class="text-xs text-gray-600">%</span>
+                    </div>
+                    <div class="vital-sign">
+                        <span class="vital-label">RR:</span>
+                        <span class="vital-value" data-vital="rr-0">16</span>
+                        <span class="text-xs text-gray-600">bpm</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Patient 2 -->
+            <div class="bg-gray-950 border border-green-900 rounded p-4">
+                <div class="flex justify-between items-center mb-3">
+                    <div>
+                        <div class="patient-id font-bold text-sm">Patient 002</div>
+                        <div class="text-xs text-gray-600">Bed A2</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="status-indicator warning"></div>
+                    </div>
+                </div>
+                <div class="ecg-monitor mb-2">
+                    <canvas id="ecg-1"></canvas>
+                </div>
+                <div class="space-y-1">
+                    <div class="vital-sign">
+                        <span class="vital-label">HR:</span>
+                        <span class="vital-value" data-vital="hr-1">89</span>
+                        <span class="text-xs text-gray-600">bpm</span>
+                    </div>
+                    <div class="vital-sign">
+                        <span class="vital-label">SpO₂:</span>
+                        <span class="vital-value" data-vital="spo2-1">95</span>
+                        <span class="text-xs text-gray-600">%</span>
+                    </div>
+                    <div class="vital-sign">
+                        <span class="vital-label">RR:</span>
+                        <span class="vital-value" data-vital="rr-1">18</span>
+                        <span class="text-xs text-gray-600">bpm</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Patient 3 -->
+            <div class="bg-gray-950 border border-red-900 rounded p-4">
+                <div class="flex justify-between items-center mb-3">
+                    <div>
+                        <div class="patient-id font-bold text-sm">Patient 003</div>
+                        <div class="text-xs text-gray-600">Bed A3</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="status-indicator critical"></div>
+                    </div>
+                </div>
+                <div class="ecg-monitor mb-2">
+                    <canvas id="ecg-2"></canvas>
+                </div>
+                <div class="space-y-1">
+                    <div class="vital-sign">
+                        <span class="vital-label">HR:</span>
+                        <span class="vital-value" data-vital="hr-2">142</span>
+                        <span class="text-xs text-gray-600">bpm</span>
+                    </div>
+                    <div class="vital-sign">
+                        <span class="vital-label">SpO₂:</span>
+                        <span class="vital-value" data-vital="spo2-2">92</span>
+                        <span class="text-xs text-gray-600">%</span>
+                    </div>
+                    <div class="vital-sign">
+                        <span class="vital-label">RR:</span>
+                        <span class="vital-value" data-vital="rr-2">22</span>
+                        <span class="text-xs text-gray-600">bpm</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Patients 4-12 (Similar structure) -->
+            <div class="bg-gray-950 border border-green-900 rounded p-4">
+                <div class="flex justify-between items-center mb-3">
+                    <div>
+                        <div class="patient-id font-bold text-sm">Patient 004</div>
+                        <div class="text-xs text-gray-600">Bed B1</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="status-indicator"></div>
+                    </div>
+                </div>
+                <div class="ecg-monitor mb-2"><canvas id="ecg-3"></canvas></div>
+                <div class="space-y-1">
+                    <div class="vital-sign"><span class="vital-label">HR:</span><span class="vital-value" data-vital="hr-3">68</span><span class="text-xs text-gray-600">bpm</span></div>
+                    <div class="vital-sign"><span class="vital-label">SpO₂:</span><span class="vital-value" data-vital="spo2-3">99</span><span class="text-xs text-gray-600">%</span></div>
+                    <div class="vital-sign"><span class="vital-label">RR:</span><span class="vital-value" data-vital="rr-3">14</span><span class="text-xs text-gray-600">bpm</span></div>
+                </div>
+            </div>
+
+            <div class="bg-gray-950 border border-green-900 rounded p-4">
+                <div class="flex justify-between items-center mb-3">
+                    <div>
+                        <div class="patient-id font-bold text-sm">Patient 005</div>
+                        <div class="text-xs text-gray-600">Bed B2</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="status-indicator"></div>
+                    </div>
+                </div>
+                <div class="ecg-monitor mb-2"><canvas id="ecg-4"></canvas></div>
+                <div class="space-y-1">
+                    <div class="vital-sign"><span class="vital-label">HR:</span><span class="vital-value" data-vital="hr-4">76</span><span class="text-xs text-gray-600">bpm</span></div>
+                    <div class="vital-sign"><span class="vital-label">SpO₂:</span><span class="vital-value" data-vital="spo2-4">97</span><span class="text-xs text-gray-600">%</span></div>
+                    <div class="vital-sign"><span class="vital-label">RR:</span><span class="vital-value" data-vital="rr-4">15</span><span class="text-xs text-gray-600">bpm</span></div>
+                </div>
+            </div>
+
+            <div class="bg-gray-950 border border-green-900 rounded p-4">
+                <div class="flex justify-between items-center mb-3">
+                    <div>
+                        <div class="patient-id font-bold text-sm">Patient 006</div>
+                        <div class="text-xs text-gray-600">Bed B3</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="status-indicator"></div>
+                    </div>
+                </div>
+                <div class="ecg-monitor mb-2"><canvas id="ecg-5"></canvas></div>
+                <div class="space-y-1">
+                    <div class="vital-sign"><span class="vital-label">HR:</span><span class="vital-value" data-vital="hr-5">82</span><span class="text-xs text-gray-600">bpm</span></div>
+                    <div class="vital-sign"><span class="vital-label">SpO₂:</span><span class="vital-value" data-vital="spo2-5">96</span><span class="text-xs text-gray-600">%</span></div>
+                    <div class="vital-sign"><span class="vital-label">RR:</span><span class="vital-value" data-vital="rr-5">17</span><span class="text-xs text-gray-600">bpm</span></div>
+                </div>
+            </div>
+
+            <div class="bg-gray-950 border border-green-900 rounded p-4">
+                <div class="flex justify-between items-center mb-3">
+                    <div>
+                        <div class="patient-id font-bold text-sm">Patient 007</div>
+                        <div class="text-xs text-gray-600">Bed C1</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="status-indicator"></div>
+                    </div>
+                </div>
+                <div class="ecg-monitor mb-2"><canvas id="ecg-6"></canvas></div>
+                <div class="space-y-1">
+                    <div class="vital-sign"><span class="vital-label">HR:</span><span class="vital-value" data-vital="hr-6">79</span><span class="text-xs text-gray-600">bpm</span></div>
+                    <div class="vital-sign"><span class="vital-label">SpO₂:</span><span class="vital-value" data-vital="spo2-6">98</span><span class="text-xs text-gray-600">%</span></div>
+                    <div class="vital-sign"><span class="vital-label">RR:</span><span class="vital-value" data-vital="rr-6">16</span><span class="text-xs text-gray-600">bpm</span></div>
+                </div>
+            </div>
+
+            <div class="bg-gray-950 border border-yellow-900 rounded p-4">
+                <div class="flex justify-between items-center mb-3">
+                    <div>
+                        <div class="patient-id font-bold text-sm">Patient 008</div>
+                        <div class="text-xs text-gray-600">Bed C2</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="status-indicator warning"></div>
+                    </div>
+                </div>
+                <div class="ecg-monitor mb-2"><canvas id="ecg-7"></canvas></div>
+                <div class="space-y-1">
+                    <div class="vital-sign"><span class="vital-label">HR:</span><span class="vital-value" data-vital="hr-7">94</span><span class="text-xs text-gray-600">bpm</span></div>
+                    <div class="vital-sign"><span class="vital-label">SpO₂:</span><span class="vital-value" data-vital="spo2-7">94</span><span class="text-xs text-gray-600">%</span></div>
+                    <div class="vital-sign"><span class="vital-label">RR:</span><span class="vital-value" data-vital="rr-7">19</span><span class="text-xs text-gray-600">bpm</span></div>
+                </div>
+            </div>
+
+            <div class="bg-gray-950 border border-green-900 rounded p-4">
+                <div class="flex justify-between items-center mb-3">
+                    <div>
+                        <div class="patient-id font-bold text-sm">Patient 009</div>
+                        <div class="text-xs text-gray-600">Bed C3</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="status-indicator"></div>
+                    </div>
+                </div>
+                <div class="ecg-monitor mb-2"><canvas id="ecg-8"></canvas></div>
+                <div class="space-y-1">
+                    <div class="vital-sign"><span class="vital-label">HR:</span><span class="vital-value" data-vital="hr-8">71</span><span class="text-xs text-gray-600">bpm</span></div>
+                    <div class="vital-sign"><span class="vital-label">SpO₂:</span><span class="vital-value" data-vital="spo2-8">98</span><span class="text-xs text-gray-600">%</span></div>
+                    <div class="vital-sign"><span class="vital-label">RR:</span><span class="vital-value" data-vital="rr-8">16</span><span class="text-xs text-gray-600">bpm</span></div>
+                </div>
+            </div>
+
+            <div class="bg-gray-950 border border-green-900 rounded p-4">
+                <div class="flex justify-between items-center mb-3">
+                    <div>
+                        <div class="patient-id font-bold text-sm">Patient 010</div>
+                        <div class="text-xs text-gray-600">Bed D1</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="status-indicator"></div>
+                    </div>
+                </div>
+                <div class="ecg-monitor mb-2"><canvas id="ecg-9"></canvas></div>
+                <div class="space-y-1">
+                    <div class="vital-sign"><span class="vital-label">HR:</span><span class="vital-value" data-vital="hr-9">75</span><span class="text-xs text-gray-600">bpm</span></div>
+                    <div class="vital-sign"><span class="vital-label">SpO₂:</span><span class="vital-value" data-vital="spo2-9">97</span><span class="text-xs text-gray-600">%</span></div>
+                    <div class="vital-sign"><span class="vital-label">RR:</span><span class="vital-value" data-vital="rr-9">15</span><span class="text-xs text-gray-600">bpm</span></div>
+                </div>
+            </div>
+
+            <div class="bg-gray-950 border border-green-900 rounded p-4">
+                <div class="flex justify-between items-center mb-3">
+                    <div>
+                        <div class="patient-id font-bold text-sm">Patient 011</div>
+                        <div class="text-xs text-gray-600">Bed D2</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="status-indicator"></div>
+                    </div>
+                </div>
+                <div class="ecg-monitor mb-2"><canvas id="ecg-10"></canvas></div>
+                <div class="space-y-1">
+                    <div class="vital-sign"><span class="vital-label">HR:</span><span class="vital-value" data-vital="hr-10">80</span><span class="text-xs text-gray-600">bpm</span></div>
+                    <div class="vital-sign"><span class="vital-label">SpO₂:</span><span class="vital-value" data-vital="spo2-10">98</span><span class="text-xs text-gray-600">%</span></div>
+                    <div class="vital-sign"><span class="vital-label">RR:</span><span class="vital-value" data-vital="rr-10">16</span><span class="text-xs text-gray-600">bpm</span></div>
+                </div>
+            </div>
+
+            <div class="bg-gray-950 border border-green-900 rounded p-4">
+                <div class="flex justify-between items-center mb-3">
+                    <div>
+                        <div class="patient-id font-bold text-sm">Patient 012</div>
+                        <div class="text-xs text-gray-600">Bed D3</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="status-indicator"></div>
+                    </div>
+                </div>
+                <div class="ecg-monitor mb-2"><canvas id="ecg-11"></canvas></div>
+                <div class="space-y-1">
+                    <div class="vital-sign"><span class="vital-label">HR:</span><span class="vital-value" data-vital="hr-11">77</span><span class="text-xs text-gray-600">bpm</span></div>
+                    <div class="vital-sign"><span class="vital-label">SpO₂:</span><span class="vital-value" data-vital="spo2-11">98</span><span class="text-xs text-gray-600">%</span></div>
+                    <div class="vital-sign"><span class="vital-label">RR:</span><span class="vital-value" data-vital="rr-11">16</span><span class="text-xs text-gray-600">bpm</span></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ECG Signal Generator
+        class ECGMonitor {
+            constructor(canvasId, patientId) {
+                this.canvas = document.getElementById(canvasId);
+                this.ctx = this.canvas.getContext('2d');
+                this.patientId = patientId;
+                this.time = 0;
+                this.baselineOffset = Math.random() * 20 - 10;
+                this.frequency = 1 + Math.random() * 0.3;
+                this.isAbnormal = patientId === 2; // Patient 3는 비정상
+                
+                // Set canvas size
+                this.canvas.width = this.canvas.offsetWidth * window.devicePixelRatio;
+                this.canvas.height = this.canvas.offsetHeight * window.devicePixelRatio;
+                this.ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+                
+                this.width = this.canvas.offsetWidth;
+                this.height = this.canvas.offsetHeight;
+            }
+
+            generateECGSignal(t) {
+                // P Wave
+                const pWave = Math.exp(-((t % 1 - 0.15) ** 2) / 0.005) * 0.3 * Math.sin((t % 1 - 0.15) * Math.PI * 2);
+                
+                // QRS Complex
+                const qrs = Math.max(0, 0.5 - Math.abs((t % 1 - 0.4) * 5)) * Math.sin((t % 1 - 0.4) * Math.PI * 10);
+                
+                // T Wave
+                const tWave = Math.exp(-((t % 1 - 0.7) ** 2) / 0.01) * 0.4 * Math.sin((t % 1 - 0.7) * Math.PI * 2);
+                
+                // Baseline wander
+                const baseline = Math.sin(t * 0.3) * 0.1;
+                
+                let signal = pWave + qrs + tWave + baseline;
+                
+                // Abnormal pattern for patient 3
+                if (this.isAbnormal) {
+                    signal += Math.sin(t * 3) * 0.3; // Add high frequency noise
+                    signal += Math.sin(t * 1.5) * 0.2; // Add irregular component
+                }
+                
+                // Add slight noise
+                signal += (Math.random() - 0.5) * 0.05;
+                
+                return signal;
+            }
+
+            draw() {
+                const centerY = this.height / 2;
+                
+                // Clear canvas - 진한 파란색 배경
+                this.ctx.fillStyle = 'rgba(10, 20, 40, 0.9)';
+                this.ctx.fillRect(0, 0, this.width, this.height);
+                
+                // Draw grid - 더 밝은 그리드
+                this.ctx.strokeStyle = 'rgba(0, 255, 65, 0.15)';
+                this.ctx.lineWidth = 0.5;
+                for (let i = 0; i < this.width; i += 10) {
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(i, 0);
+                    this.ctx.lineTo(i, this.height);
+                    this.ctx.stroke();
+                }
+                for (let i = 0; i < this.height; i += 10) {
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(0, i);
+                    this.ctx.lineTo(this.width, i);
+                    this.ctx.stroke();
+                }
+                
+                // Draw ECG signal
+                this.ctx.strokeStyle = '#00ff41';
+                this.ctx.lineWidth = 2;
+                this.ctx.shadowColor = 'rgba(0, 255, 65, 0.5)';
+                this.ctx.shadowBlur = 10;
+                
+                this.ctx.beginPath();
+                for (let x = 0; x < this.width; x++) {
+                    const t = (this.time + x / (this.width * this.frequency)) * this.frequency;
+                    const y = centerY - this.generateECGSignal(t) * (this.height / 3);
+                    
+                    if (x === 0) {
+                        this.ctx.moveTo(x, y);
+                    } else {
+                        this.ctx.lineTo(x, y);
+                    }
+                }
+                this.ctx.stroke();
+                
+                // Baseline
+                this.ctx.strokeStyle = 'rgba(0, 255, 65, 0.3)';
+                this.ctx.lineWidth = 1;
+                this.ctx.shadowBlur = 0;
+                this.ctx.beginPath();
+                this.ctx.moveTo(0, centerY);
+                this.ctx.lineTo(this.width, centerY);
+                this.ctx.stroke();
+                
+                this.time += 0.02;
+            }
+        }
+
+        // Vital Signs Simulator
+        class VitalSignsSimulator {
+            constructor(patientId) {
+                this.patientId = patientId;
+                this.baseHR = [72, 89, 142, 68, 76, 82, 79, 94, 71, 75, 80, 77][patientId];
+                this.baseSpO2 = [98, 95, 92, 99, 97, 96, 98, 94, 98, 97, 98, 98][patientId];
+                this.baseRR = [16, 18, 22, 14, 15, 17, 16, 19, 16, 15, 16, 16][patientId];
+                this.trend = 0;
+            }
+
+            simulate() {
+                this.trend = (this.trend + Math.random() - 0.5) * 0.7;
+                
+                const hr = Math.round(this.baseHR + this.trend * 5 + (Math.random() - 0.5) * 2);
+                const spo2 = Math.round(this.baseSpO2 + (Math.random() - 0.5) * 3);
+                const rr = Math.round(this.baseRR + (Math.random() - 0.5) * 1);
+                
+                return {
+                    hr: Math.max(40, Math.min(180, hr)),
+                    spo2: Math.max(85, Math.min(100, spo2)),
+                    rr: Math.max(8, Math.min(40, rr))
+                };
+            }
+        }
+
+        // Initialize monitors
+        const monitors = [];
+        const simulators = [];
+        
+        for (let i = 0; i < 12; i++) {
+            monitors.push(new ECGMonitor(`ecg-${i}`, i));
+            simulators.push(new VitalSignsSimulator(i));
+        }
+
+        // Update function
+        function update() {
+            // Update ECG displays
+            monitors.forEach(monitor => monitor.draw());
+            
+            // Update vital signs (every 500ms)
+            if (Math.floor(Date.now() / 500) % 2 === 0) {
+                simulators.forEach((sim, idx) => {
+                    const vitals = sim.simulate();
+                    document.querySelector(`[data-vital="hr-${idx}"]`).textContent = vitals.hr;
+                    document.querySelector(`[data-vital="spo2-${idx}"]`).textContent = vitals.spo2;
+                    document.querySelector(`[data-vital="rr-${idx}"]`).textContent = vitals.rr;
+                    
+                    // Check for alarms
+                    updateAlarms(idx, vitals);
+                });
+            }
+            
+            // Update system time
+            const now = new Date();
+            document.getElementById('system-time').textContent = 
+                now.toLocaleTimeString('en-US', { hour12: false });
+            
+            requestAnimationFrame(update);
+        }
+
+        // Alarm management
+        const alarmLog = {};
+        
+        function updateAlarms(patientId, vitals) {
+            const alarmPanel = document.getElementById('alarmPanel');
+            const key = `patient-${patientId}`;
+            
+            let alarmed = false;
+            let severity = 'normal'; // normal, warning, critical
+            
+            if (vitals.hr < 50 || vitals.hr > 130) {
+                severity = 'critical';
+                alarmed = true;
+            } else if (vitals.hr < 60 || vitals.hr > 100) {
+                severity = 'warning';
+                alarmed = true;
+            }
+            
+            if (vitals.spo2 < 92) {
+                severity = 'critical';
+                alarmed = true;
+            }
+            
+            if (alarmed && !alarmLog[key]) {
+                alarmLog[key] = severity;
+                
+                const alarmEl = document.createElement('div');
+                alarmEl.className = severity === 'critical' ? 'alarm-item' : 'alarm-item';
+                alarmEl.innerHTML = `
+                    <strong>⚠️ Patient ${String(patientId + 1).padStart(3, '0')}</strong><br>
+                    HR: ${vitals.hr} | SpO₂: ${vitals.spo2}% | RR: ${vitals.rr}
+                `;
+                alarmPanel.appendChild(alarmEl);
+                
+                setTimeout(() => {
+                    alarmEl.remove();
+                    delete alarmLog[key];
+                }, 5000);
+            }
+            
+            // Update counters
+            let warnings = 0, criticals = 0;
+            for (let i = 0; i < 12; i++) {
+                const v = simulators[i].simulate();
+                if (v.spo2 < 92 || v.hr < 50 || v.hr > 130) criticals++;
+                else if (v.hr < 60 || v.hr > 100) warnings++;
+            }
+            document.getElementById('warningCount').textContent = warnings;
+            document.getElementById('criticalCount').textContent = criticals;
+        }
+
+        // Start animation
+        update();
+
+        // Handle window resize
+        window.addEventListener('resize', () => {
+            monitors.forEach(monitor => {
+                monitor.canvas.width = monitor.canvas.offsetWidth * window.devicePixelRatio;
+                monitor.canvas.height = monitor.canvas.offsetHeight * window.devicePixelRatio;
+                monitor.ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+                monitor.width = monitor.canvas.offsetWidth;
+                monitor.height = monitor.canvas.offsetHeight;
+            });
+        });
+    </script>
+</body>
+</html>

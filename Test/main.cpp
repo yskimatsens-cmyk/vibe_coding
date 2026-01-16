@@ -54,351 +54,386 @@ using namespace std;
 #include <fstream>
 using std::ifstream;
 
+// ============================================================================
+// FUNCTION DECLARATIONS
+// ============================================================================
+void revpots();        // Compute Nernst reversal potentials (ENa, EK, EKs)
+void RGC();            // Compute rates, gates, and ionic currents
+void stimulus();       // Apply periodic stimulus current
+void voltage();        // Update membrane voltage using current balance
+void dVdt_APD();       // Calculate voltage derivative and action potential duration
+void FBC();            // Calculate fluxes, buffers, and ion concentrations
 
-void revpots();//compute reversal potentials
-void RGC();//compute rates, gates, and currents
-void stimulus();//determine the value for the periodic stimulus
-void voltage();//calculate teh new membrane voltage
-void dVdt_APD();//caluculate voltage derivative and APD90
-void FBC();//calculate fluxes, buffers, and concentrations
+// ============================================================================
+// SIMULATION PARAMETERS
+// ============================================================================
+const double CL = 1000;        // Pacing cycle length (ms)
+const double ft = 1000 * CL;   // Final simulation time (ms)
+const int skip = 10;           // Data sampling interval (every Nth timestep)
+const double safetime = 25.0;  // Initial period with fixed small dt (ms)
+const double beatssave = 2;    // Number of beats to save in output
 
-const double CL=1000;//pacing cycle length
-const double ft=1000*CL;//final time
-const int skip=10;//number of timesetps to skip in sampling of data in output file
-const double safetime=25.0;//time from the beginning of each beat during which dt is fixed to small values
-const double beatssave=2;//number of beats to save in the output
+// ============================================================================
+// STIMULUS PARAMETERS
+// ============================================================================
+const double amp = -80;        // Stimulus amplitude (µA/µF)
+const double start = 0;        // Stimulus start time relative to each beat (ms)
+const double duration = 0.5;   // Stimulus duration (ms)
 
-const double amp=-80;//stimulus amplitude in uA/uF
-const double start=0;//start time of the stimulus, relative to each beat		
-const double duration=0.5;//duration of teh stimulus in ms
+// ============================================================================
+// CELL TYPE (affects conductance values)
+// ============================================================================
+const int celltype = 0;        // 0: endocardial, 1: epicardial, 2: midmyocardial
 
-const int celltype=0;  //endo = 0, epi = 1, M = 2
-	
-//initial values for state variables, there are 41 of them
-double v=-87.5;
-double nai=7;
-double nass=nai;
-double ki=145;
-double kss=ki;
-double cai=1.0e-4;
-double cass=cai;
-double cansr=1.2;
-double cajsr=cansr;
-double m=0;
-double hf=1;
-double hs=1;
-double j=1;
-double hsp=1;
-double jp=1;
-double mL=0;
-double hL=1;
-double hLp=1;
-double a=0;
-double iF=1;
-double iS=1;
-double ap=0;
-double iFp=1;
-double iSp=1;
-double d=0;
-double ff=1;
-double fs=1;
-double fcaf=1;
-double fcas=1;
-double jca=1;
-double nca=0;
-double ffp=1;
-double fcafp=1;
-double xrf=0;
-double xrs=0;
-double xs1=0;
-double xs2=0;
-double xk1=1;
-double Jrelnp=0;
-double Jrelp=0;
-double CaMKt=0;
+// ============================================================================
+// STATE VARIABLES - Membrane Voltage
+// ============================================================================
+double v = -87.5;             // Membrane voltage (mV)
+// ============================================================================
+// STATE VARIABLES - Ion Concentrations (intracellular)
+// ============================================================================
+double nai = 7;                // Intracellular Na+ concentration (mM)
+double nass = nai;             // Na+ in subspace (mM)
+double ki = 145;               // Intracellular K+ concentration (mM)
+double kss = ki;               // K+ in subspace (mM)
 
-//constants
-double const nao=140.0;//extracellular sodium in mM
-double const cao=1.8;//extracellular calcium in mM
-double const ko=5.4;//extracellular potassium in mM
+// ============================================================================
+// STATE VARIABLES - Calcium Concentrations
+// ============================================================================
+double cai = 1.0e-4;           // Cytoplasmic Ca2+ concentration (mM)
+double cass = cai;             // Subspace Ca2+ concentration (mM)
+double cansr = 1.2;            // Network SR Ca2+ concentration (mM)
+double cajsr = cansr;          // Junctional SR Ca2+ concentration (mM)
 
-//buffer paramaters
-double const BSRmax=0.047;
-double const KmBSR=0.00087;
-double const BSLmax=1.124;
-double const KmBSL=0.0087;
-double const cmdnmax=0.05;
-double const kmcmdn=0.00238;
-double const trpnmax=0.07;
-double const kmtrpn=0.0005;
-double const csqnmax=10.0;
-double const kmcsqn=0.8;
+// ============================================================================
+// STATE VARIABLES - Sodium Current Gates
+// ============================================================================
+double m = 0;                  // Fast inactivation gate
+double hf = 1;                 // Slow component of h gate
+double hs = 1;                 // Slow component of h gate
+double j = 1;                  // Recovery from inactivation
+double hsp = 1;                // h gate phosphorylated
+double jp = 1;                 // j gate phosphorylated
+double mL = 0;                 // Late sodium current gate
+double hL = 1;                 // Late sodium h gate
+double hLp = 1;                // Late sodium h gate phosphorylated
 
-//CaMK paramaters
-double const aCaMK=0.05;
-double const bCaMK=0.00068;
-double const CaMKo=0.05;
-double const KmCaM=0.0015;
-double const KmCaMK=0.15;
+// ============================================================================
+// STATE VARIABLES - Potassium Current Gates
+// ============================================================================
+double a = 0;                  // Transient outward current activation
+double iF = 1;                 // Transient outward current inactivation (fast)
+double iS = 1;                 // Transient outward current inactivation (slow)
+double ap = 0;                 // Transient outward current activation (phosphorylated)
+double iFp = 1;                // Transient outward fast inactivation (phosphorylated)
+double iSp = 1;                // Transient outward slow inactivation (phosphorylated)
 
-//physical constants
-double const R=8314.0;
-double const T=310.0;
-double const F=96485.0;
+// ============================================================================
+// STATE VARIABLES - Calcium Current Gates
+// ============================================================================
+double d = 0;                  // L-type Ca2+ channel activation
+double ff = 1;                 // Fast Ca2+ inactivation
+double fs = 1;                 // Slow Ca2+ inactivation
+double fcaf = 1;               // Fast Ca2+ dependent inactivation
+double fcas = 1;               // Slow Ca2+ dependent inactivation
+double jca = 1;                // Ca2+ current inactivation
+double nca = 0;                // Ca2+ dependent inactivation
+double ffp = 1;                // Fast inactivation (phosphorylated)
+double fcafp = 1;              // Fast Ca2+ dependent inactivation (phosphorylated)
 
-//cell geometry
-double const L=0.01;
-double const rad=0.0011;
-double const vcell=1000*3.14*rad*rad*L;
-double const Ageo=2*3.14*rad*rad+2*3.14*rad*L;
-double const Acap=2*Ageo;
-double const vmyo=0.68*vcell;
-double const vmito=0.26*vcell;
-double const vsr=0.06*vcell;
-double const vnsr=0.0552*vcell;
-double const vjsr=0.0048*vcell;
-double const vss=0.02*vcell;
+// ============================================================================
+// STATE VARIABLES - Rapid and Slow Delayed Rectifier Gates
+// ============================================================================
+double xrf = 0;                // Rapid delayed rectifier (fast)
+double xrs = 0;                // Rapid delayed rectifier (slow)
+double xs1 = 0;                // Slow delayed rectifier 1
+double xs2 = 0;                // Slow delayed rectifier 2
+double xk1 = 1;                // Inward rectifier gate
 
-//introduce varaibles for reversal potentials, currents, fluxes, and CaMK
-double ENa,EK,EKs;
-double INa,INaL,Ito,ICaL,ICaNa,ICaK,IKr,IKs,IK1,INaCa_i,INaCa_ss,INaCa,INaK,IKb,INab,IpCa,ICab,Ist;
-double Jrel,Jup,Jtr,Jdiff,JdiffNa,JdiffK,Jleak;
-double CaMKa,CaMKb;
+// ============================================================================
+// STATE VARIABLES - Calcium Release and Calmodulin-dependent Kinase
+// ============================================================================
+double Jrelnp = 0;             // Ca2+ release flux (non-phosphorylated)
+double Jrelp = 0;              // Ca2+ release flux (phosphorylated)
+double CaMKt = 0;              // Calmodulin-dependent kinase activity
 
-//introduce APD, timing, and counting parameters
-int APD_flag=0;
-double APD;
-double t_vdot_max;
-double vrest;
-double vo=v;
-double dt=0.005;
-double t0=0;     
-double t=0;
-double dto;
-double vdot_old;
-double vdot=0;
-double vdot_max;
-int p=1;
-int n=0;
-int count=1;
+// ============================================================================
+// EXTRACELLULAR ION CONCENTRATIONS (Constants)
+// ============================================================================
+double const nao = 140.0;      // Extracellular Na+ (mM)
+double const cao = 1.8;        // Extracellular Ca2+ (mM)
+double const ko = 5.4;         // Extracellular K+ (mM)
 
-//value holders for state varaibles in the case that the increase in dt was too aggressive, so a smaller one can be taken 
-double nai0,nass0,ki0,kss0,cai0,cass0,cansr0,cajsr0,m0,hf0,hs0,jO,hsp0,jp0,mL0,hL0,hLp0,a0,iF0,iS0,ap0,iFp0,iSp0,d0,ff0,fs0,fcaf0,fcas0,jca0,nca0,ffp0,fcafp0,xrf0,xrs0,xs10,xs20,xk10,Jrelnp0,Jrelp0,CaMKt0;
+// ============================================================================
+// BUFFER PARAMETERS - Calcium buffering proteins
+// ============================================================================
+double const BSRmax = 0.047;   // Buffer sites in subspace (rapid)
+double const KmBSR = 0.00087;  // Dissociation constant for BSR (mM)
+double const BSLmax = 1.124;   // Buffer sites in subspace (slow)
+double const KmBSL = 0.0087;   // Dissociation constant for BSL (mM)
+double const cmdnmax = 0.05;   // Calmodulin buffer sites
+double const kmcmdn = 0.00238; // Calmodulin dissociation constant (mM)
+double const trpnmax = 0.07;   // Troponin buffer sites
+double const kmtrpn = 0.0005;  // Troponin dissociation constant (mM)
+double const csqnmax = 10.0;   // Calsequestrin buffer sites in JSR
+double const kmcsqn = 0.8;     // Calsequestrin dissociation constant (mM)
+
+// ============================================================================
+// CaMK PARAMETERS - Calmodulin-dependent kinase parameters
+// ============================================================================
+double const aCaMK = 0.05;     // CaMK activation rate
+double const bCaMK = 0.00068;  // CaMK inactivation rate
+double const CaMKo = 0.05;     // Basal CaMK activity
+double const KmCaM = 0.0015;   // Ca2+/CaM dissociation constant (mM)
+double const KmCaMK = 0.15;    // CaMK dissociation constant
+
+// ============================================================================
+// PHYSICAL CONSTANTS
+// ============================================================================
+double const R = 8314.0;       // Gas constant (J/(kmol·K))
+double const T = 310.0;        // Temperature (K, 37°C)
+double const F = 96485.0;      // Faraday's constant (C/kmol)
+
+// ============================================================================
+// CELL GEOMETRY PARAMETERS
+// ============================================================================
+double const L = 0.01;         // Cell length (cm)
+double const rad = 0.0011;     // Cell radius (cm)
+double const vcell = 1000 * 3.14 * rad * rad * L;      // Total cell volume (pL)
+double const Ageo = 2 * 3.14 * rad * rad + 2 * 3.14 * rad * L;  // Geometric surface area (cm²)
+double const Acap = 2 * Ageo;  // Capacitive surface area (cm²)
+double const vmyo = 0.68 * vcell;   // Myoplasm volume (pL)
+double const vmito = 0.26 * vcell;  // Mitochondrial volume (pL)
+double const vsr = 0.06 * vcell;    // Sarcoplasmic reticulum volume (pL)
+double const vnsr = 0.0552 * vcell; // Network SR volume (pL)
+double const vjsr = 0.0048 * vcell; // Junctional SR volume (pL)
+double const vss = 0.02 * vcell;    // Subspace volume (pL)
+
+// ============================================================================
+// COMPUTED VARIABLES - Reversal Potentials
+// ============================================================================
+double ENa, EK, EKs;           // Nernst potentials (mV)
+
+// ============================================================================
+// COMPUTED VARIABLES - Ionic Currents
+// ============================================================================
+double INa, INaL,              // Sodium currents (fast, late)
+       Ito,                    // Transient outward current
+       ICaL, ICaNa, ICaK,      // L-type Ca2+ channel currents
+       IKr, IKs, IK1,          // Potassium currents (rapid, slow, inward rectifier)
+       INaCa_i, INaCa_ss, INaCa,  // Na+/Ca2+ exchanger currents
+       INaK,                   // Na+/K+-ATPase current
+       IKb, INab, IpCa, ICab,  // Background and pump currents
+       Ist;                    // Stimulus current
+
+// ============================================================================
+// COMPUTED VARIABLES - Ion Fluxes and Calcium Handling
+// ============================================================================
+double Jrel, Jup, Jtr,         // Calcium fluxes
+       Jdiff, JdiffNa, JdiffK, // Ion diffusion fluxes
+       Jleak;                  // Calcium leak from SR
+
+// ============================================================================
+// CaMK ACTIVITY
+// ============================================================================
+double CaMKa, CaMKb;           // CaMK active and inactive forms
+
+
+// ============================================================================
+// TIME STEPPING AND APD PARAMETERS
+// ============================================================================
+int APD_flag = 0;              // Flag to track APD calculation
+double APD = 0;                // Action potential duration (ms)
+double t_vdot_max = 0;         // Time of maximum voltage rate
+double vrest = 0;              // Resting voltage before APD ends
+double vo = v;                 // Previous voltage for rate calculation
+double dt = 0.005;             // Current timestep (ms)
+double t0 = 0;                 // Backup time for dt adjustment
+double t = 0;                  // Current simulation time (ms)
+double dto = 0;                // Backup timestep
+double vdot_old = 0;           // Previous voltage derivative
+double vdot = 0;               // Voltage derivative (dV/dt)
+double vdot_max = 0;           // Maximum voltage derivative
+
+// ============================================================================
+// LOOP COUNTERS AND FLAGS
+// ============================================================================
+int p = 1;                     // Flag for timestep adjustment logic
+int n = 0;                     // Beat counter
+int count = 1;                 // Overall iteration counter
+
+// ============================================================================
+// BACKUP VARIABLES - For adaptive timestep control
+// ============================================================================
+double nai0, nass0, ki0, kss0, cai0, cass0, cansr0, cajsr0,
+       m0, hf0, hs0, jO, hsp0, jp0, mL0, hL0, hLp0,
+       a0, iF0, iS0, ap0, iFp0, iSp0,
+       d0, ff0, fs0, fcaf0, fcas0, jca0, nca0, ffp0, fcafp0,
+       xrf0, xrs0, xs10, xs20, xk10, Jrelnp0, Jrelp0, CaMKt0;
 
 int main()
 {
-//establish the output file "output.txt"
-FILE*output;
-output = fopen("output.txt","w");
-fprintf(output,"%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\n",
-"variables=","t","v","nai","nass","ki","kss","cai","cass","cansr","cajsr","Jrel","CaMKt","Jup","Jtr","Jdiff","JdiffNa","JdiffK","Jleak","INa","INaL","Ito","ICaL","ICaNa","ICaK","IKr","IKs","IK1","INaCa_i","INaCa_ss","INaCa","INaK","IKb","INab","IpCa","ICab","Ist","dt","APD");
-fclose(output);
-output = fopen("output.txt","a");//open the output file for appending new data
+	// Initialize output file with header
+	FILE* output;
+	output = fopen("output.txt", "w");
+	fprintf(output, "%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\t%-07s\n",
+		"variables=", "t", "v", "nai", "nass", "ki", "kss", "cai", "cass", "cansr", "cajsr", "Jrel", "CaMKt", "Jup", "Jtr", "Jdiff", "JdiffNa", "JdiffK", "Jleak", "INa", "INaL", "Ito", "ICaL", "ICaNa", "ICaK", "IKr", "IKs", "IK1", "INaCa_i", "INaCa_ss", "INaCa", "INaK", "IKb", "INab", "IpCa", "ICab", "Ist", "dt", "APD");
+	fclose(output);
+	output = fopen("output.txt", "a");  // Open for appending
 
-while (t<=ft)
+	// ========================================================================
+	// MAIN TIME STEPPING LOOP
+	// ========================================================================
+	while (t <= ft)
 	{
-	//rules for dynamic dt choice, and model integration, comment to use fixed time steps
-	if ((t>=(start+n*CL-2) && t<(start+duration+n*CL)) || (n>=1 && t<(start+duration+(n-1)*CL+safetime)) || (APD_flag==1 && v<0.7*vrest))
+		// Dynamic timestep control based on voltage change rate
+		if ((t >= (start + n * CL - 2) && t < (start + duration + n * CL)) ||
+			(n >= 1 && t < (start + duration + (n - 1) * CL + safetime)) ||
+			(APD_flag == 1 && v < 0.7 * vrest))
 		{
-		dt=0.005;
-		t=t+dt;
-		revpots();
-		RGC();
-		stimulus();
-		vo=v;
-		voltage();
-		dVdt_APD();
-		FBC();
-		}
-	else if (fabs(v-vo)<0.2)
-		{
-		dt=fabs(0.8/vdot);
-		if (dt>1.0)	
-			{
-			dt=1.0;
-			}
-		t=t+dt;
-		revpots();
-		RGC();
-		stimulus();
-		vo=v;
-		voltage();
-		dVdt_APD();
-		FBC();	
-		}
-	else if (fabs(v-vo)>0.8)
-		{
-		nai0=nai;
-		nass0=nass;
-		ki0=ki;
-		cai0=cai;
-		cass0=cass;
-		cansr0=cansr;
-		cajsr0=cajsr;
-		m0=m;
-		hf0=hf;
-		hs0=hs;
-		jO=j;
-		hsp0=hsp;
-		jp0=jp;
-		mL0=mL;
-		hL0=hL;
-		hLp0=hLp;
-		a0=a;
-		iF0=iF;
-		iS0=iS;
-		ap0=ap;
-		iFp0=iFp;
-		iSp0=iSp;
-		d0=d;
-		ff0=ff;
-		fs0=fs;
-		fcaf0=fcaf;
-		fcas0=fcas;
-		jca0=jca;
-		nca0=nca;
-		ffp0=ffp;
-		fcafp=fcafp;
-		xrf0=xrf;
-		xrs0=xrs;
-		xs10=xs1;
-		xs20=xs2;
-		xk10=xk1;
-		Jrelnp0=Jrelnp;
-		Jrelp0=Jrelp;
-		CaMKt0=CaMKt;
-		
-		t0=t;
-		dto=dt;
-		dt=fabs(0.2/vdot);
-		t=t+dt;
-		revpots();
-		RGC();
-		stimulus();
-		vo=v;
-		voltage();
-		dVdt_APD();
-		FBC();	
-		while (fabs(v-vo)>0.8)	
-			{
-			v=vo;
-			nai=nai0;
-			nass=nass0;
-			ki=ki0;
-			cai=cai0;
-			cass=cass0;
-			cansr=cansr0;
-			cajsr=cajsr0;
-			m=m0;
-			hf=hf0;
-			hs=hs0;
-			j=jO;
-			hsp=hsp0;
-			jp=jp0;
-			mL=mL0;
-			hL=hL0;
-			hLp=hLp0;
-			a=a0;
-			iF=iF0;
-			iS=iS0;
-			ap=ap0;
-			iFp=iFp0;
-			iSp=iSp0;
-			d=d0;
-			ff=ff0;
-			fs=fs0;
-			fcaf=fcaf0;
-			fcas=fcas0;
-			jca=jca0;
-			nca=nca0;
-			ffp=ffp0;
-			fcafp=fcafp0;
-			xrf=xrf0;
-			xrs=xrs0;
-			xs1=xs10;
-			xs2=xs20;
-			xk1=xk10;
-			Jrelnp=Jrelnp0;
-			Jrelp=Jrelp0;
-			CaMKt=CaMKt0;
-			if (p==1)
-				{
-				dt=dto-0.01;
-				p=0;
-				}
-			else 
-				{
-				dt=dt-0.01;
-				}
-			if (dt<=0)
-				{
-				dt=1e-6;
-				}
-			t=t0+dt;
+			// Small fixed timestep during stimulus and early phase
+			dt = 0.005;
+			t = t + dt;
 			revpots();
 			RGC();
 			stimulus();
+			vo = v;
 			voltage();
 			dVdt_APD();
-			FBC();		
-			}
-		p=1;
-		}	
-	else
-		{
-		t=t+dt;
-		revpots();
-		RGC();
-		stimulus();
-		vo=v;
-		voltage();
-		dVdt_APD();
-		FBC();
+			FBC();
 		}
-		
-	//uncomment below, and comment above to use a fixed dt
-	/*t=t+dt; //fixed time step
-	revpots();
-	RGC();
-	stimulus();
-	vo=v;
-	voltage();
-	dVdt_APD();
-	FBC();*/
-				
-	if (count%500000==0)
+		else if (fabs(v - vo) < 0.2)
 		{
-		cout<<t/ft*100<<"% complete"<<endl;//output runtime progress to the screen
+			// Adaptive timestep when voltage change is small
+			dt = fabs(0.8 / vdot);
+			if (dt > 1.0) dt = 1.0;
+			t = t + dt;
+			revpots();
+			RGC();
+			stimulus();
+			vo = v;
+			voltage();
+			dVdt_APD();
+			FBC();
 		}
-		
-	if (count%skip==0 && t>=ft-beatssave*CL)//save results ot output file when the sampling interval and time are correct
+		else if (fabs(v - vo) > 0.8)
 		{
-		fprintf(output,"%-018e\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\n",
-		t-(ft-beatssave*CL),v,nai,nass,ki,kss,cai,cass,cansr,cajsr,Jrel,CaMKt,Jup,Jtr,Jdiff,JdiffNa,JdiffK,Jleak,INa,INaL,Ito,ICaL,ICaNa,ICaK,IKr,IKs,IK1,INaCa_i,INaCa_ss,INaCa,INaK,IKb,INab,IpCa,ICab,Ist,dt,APD);
-		}
-								
-	count++;//increase the loop counter
-		
-	}
-					
-fclose(output);//close the output file
+			// Reduce timestep if voltage changes too much
+			nai0 = nai; nass0 = nass; ki0 = ki; cai0 = cai; cass0 = cass;
+			cansr0 = cansr; cajsr0 = cajsr; m0 = m; hf0 = hf; hs0 = hs;
+			jO = j; hsp0 = hsp; jp0 = jp; mL0 = mL; hL0 = hL; hLp0 = hLp;
+			a0 = a; iF0 = iF; iS0 = iS; ap0 = ap; iFp0 = iFp; iSp0 = iSp;
+			d0 = d; ff0 = ff; fs0 = fs; fcaf0 = fcaf; fcas0 = fcas;
+			jca0 = jca; nca0 = nca; ffp0 = ffp; fcafp0 = fcafp;
+			xrf0 = xrf; xrs0 = xrs; xs10 = xs1; xs20 = xs2; xk10 = xk1;
+			Jrelnp0 = Jrelnp; Jrelp0 = Jrelp; CaMKt0 = CaMKt;
 
-return 0;
+			t0 = t;
+			dto = dt;
+			dt = fabs(0.2 / vdot);
+			t = t + dt;
+			revpots();
+			RGC();
+			stimulus();
+			vo = v;
+			voltage();
+			dVdt_APD();
+			FBC();
+
+			// Retry with smaller timesteps until voltage change is acceptable
+			while (fabs(v - vo) > 0.8)
+			{
+				v = vo;
+				nai = nai0; nass = nass0; ki = ki0; cai = cai0; cass = cass0;
+				cansr = cansr0; cajsr = cajsr0; m = m0; hf = hf0; hs = hs0;
+				j = jO; hsp = hsp0; jp = jp0; mL = mL0; hL = hL0; hLp = hLp0;
+				a = a0; iF = iF0; iS = iS0; ap = ap0; iFp = iFp0; iSp = iSp0;
+				d = d0; ff = ff0; fs = fs0; fcaf = fcaf0; fcas = fcas0;
+				jca = jca0; nca = nca0; ffp = ffp0; fcafp = fcafp0;
+				xrf = xrf0; xrs = xrs0; xs1 = xs10; xs2 = xs20; xk1 = xk10;
+				Jrelnp = Jrelnp0; Jrelp = Jrelp0; CaMKt = CaMKt0;
+
+				if (p == 1)
+				{
+					dt = dto - 0.01;
+					p = 0;
+				}
+				else
+				{
+					dt = dt - 0.01;
+				}
+				if (dt <= 0) dt = 1e-6;
+
+				t = t0 + dt;
+				revpots();
+				RGC();
+				stimulus();
+				voltage();
+				dVdt_APD();
+				FBC();
+			}
+			p = 1;
+		}
+		else
+		{
+			// Standard timestep
+			t = t + dt;
+			revpots();
+			RGC();
+			stimulus();
+			vo = v;
+			voltage();
+			dVdt_APD();
+			FBC();
+		}
+
+		// Display progress
+		if (count % 500000 == 0)
+		{
+			cout << t / ft * 100 << "% complete" << endl;
+		}
+
+		// Save data at specified intervals after sufficient beats
+		if (count % skip == 0 && t >= ft - beatssave * CL)
+		{
+			fprintf(output, "%-018e\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\t%-07g\n",
+				t - (ft - beatssave * CL), v, nai, nass, ki, kss, cai, cass, cansr, cajsr, Jrel, CaMKt, Jup, Jtr, Jdiff, JdiffNa, JdiffK, Jleak, INa, INaL, Ito, ICaL, ICaNa, ICaK, IKr, IKs, IK1, INaCa_i, INaCa_ss, INaCa, INaK, IKb, INab, IpCa, ICab, Ist, dt, APD);
+		}
+
+		count++;
+	}
+
+	fclose(output);
+	return 0;
 }
 
+
+// ============================================================================
+// COMPUTE NERNST REVERSAL POTENTIALS
+// Using Goldman-Hodgkin-Katz equations
+// ============================================================================
 void revpots()
 {
-ENa=(R*T/F)*log(nao/nai);
-EK=(R*T/F)*log(ko/ki);
-EKs=(R*T/F)*log((ko+0.01833*nao)/(ki+0.01833*nai));
+	ENa = (R * T / F) * log(nao / nai);
+	EK = (R * T / F) * log(ko / ki);
+	EKs = (R * T / F) * log((ko + 0.01833 * nao) / (ki + 0.01833 * nai));
 }
 
+
+// ============================================================================
+// COMPUTE RATES, GATES, AND CURRENTS
+// This is the main electrophysiology computation function
+// Calculates state variables (gates) and all ionic currents
+// ============================================================================
 void RGC()
 {
-CaMKb=CaMKo*(1.0-CaMKt)/(1.0+KmCaM/cass);
-CaMKa=CaMKb+CaMKt;
-double vffrt=v*F*F/(R*T);
-double vfrt=v*F/(R*T);
+	// CaMK activation
+	CaMKb = CaMKo * (1.0 - CaMKt) / (1.0 + KmCaM / cass);
+	CaMKa = CaMKb + CaMKt;
+
+	// Voltage-dependent coefficients for Nernst potential
+	double vffrt = v * F * F / (R * T);
+	double vfrt = v * F / (R * T);
 
 double mss=1.0/(1.0+exp((-(v+39.57))/9.871));
 double tm=1.0/(6.765*exp((v+11.64)/34.77)+8.552*exp(-(v+77.42)/5.955));
@@ -761,119 +796,142 @@ double GpCa=0.0005;
 IpCa=GpCa*cai/(0.0005+cai);
 }
 
+
+// ============================================================================
+// COMPUTE FLUXES, BUFFERS, AND CONCENTRATIONS
+// Updates calcium handling, SR release, and ion concentrations
+// ============================================================================
 void FBC()
 {
-double CaMKb=CaMKo*(1.0-CaMKt)/(1.0+KmCaM/cass);
-CaMKa=CaMKb+CaMKt;
-CaMKt+=dt*(aCaMK*CaMKb*(CaMKb+CaMKt)-bCaMK*CaMKt);
+	// CaMK activation
+	double CaMKb = CaMKo * (1.0 - CaMKt) / (1.0 + KmCaM / cass);
+	CaMKa = CaMKb + CaMKt;
+	CaMKt += dt * (aCaMK * CaMKb * (CaMKb + CaMKt) - bCaMK * CaMKt);
 
-JdiffNa=(nass-nai)/2.0;
-JdiffK=(kss-ki)/2.0;
-Jdiff=(cass-cai)/0.2;
 
-double bt=4.75;
-double a_rel=0.5*bt;
-double Jrel_inf=a_rel*(-ICaL)/(1.0+pow(1.5/cajsr,8.0));
-if (celltype==2)
-{
-Jrel_inf*=1.7;
-}
-double tau_rel=bt/(1.0+0.0123/cajsr);
-if (tau_rel<0.005)
-{
-tau_rel=0.005;
-}
-Jrelnp=Jrel_inf-(Jrel_inf-Jrelnp)*exp(-dt/tau_rel);
-double btp=1.25*bt;
-double a_relp=0.5*btp;
-double Jrel_infp=a_relp*(-ICaL)/(1.0+pow(1.5/cajsr,8.0));
-if (celltype==2)
-{
-Jrel_infp*=1.7;
-}
-double tau_relp=btp/(1.0+0.0123/cajsr);
-if (tau_relp<0.005)
-{
-tau_relp=0.005;
-}
-Jrelp=Jrel_infp-(Jrel_infp-Jrelp)*exp(-dt/tau_relp);
-double fJrelp=(1.0/(1.0+KmCaMK/CaMKa));
-Jrel=(1.0-fJrelp)*Jrelnp+fJrelp*Jrelp;
+	// Ion diffusion between compartments
+	JdiffNa = (nass - nai) / 2.0;
+	JdiffK = (kss - ki) / 2.0;
+	Jdiff = (cass - cai) / 0.2;
 
-double Jupnp=0.004375*cai/(cai+0.00092);
-double Jupp=2.75*0.004375*cai/(cai+0.00092-0.00017);
-if (celltype==1)
-{
-Jupnp*=1.3;
-Jupp*=1.3;
-}
-double fJupp=(1.0/(1.0+KmCaMK/CaMKa));
-Jleak=0.0039375*cansr/15.0;
-Jup=(1.0-fJupp)*Jupnp+fJupp*Jupp-Jleak;
 
-Jtr=(cansr-cajsr)/100.0;
+	// Calcium release from sarcoplasmic reticulum
+	double bt = 4.75;
+	double a_rel = 0.5 * bt;
+	double Jrel_inf = a_rel * (-ICaL) / (1.0 + pow(1.5 / cajsr, 8.0));
+	if (celltype == 2)
+	{
+		Jrel_inf *= 1.7;
+	}
+	double tau_rel = bt / (1.0 + 0.0123 / cajsr);
+	if (tau_rel < 0.005) tau_rel = 0.005;
+	Jrelnp = Jrel_inf - (Jrel_inf - Jrelnp) * exp(-dt / tau_rel);
 
-nai+=dt*(-(INa+INaL+3.0*INaCa_i+3.0*INaK+INab)*Acap/(F*vmyo)+JdiffNa*vss/vmyo);
-nass+=dt*(-(ICaNa+3.0*INaCa_ss)*Acap/(F*vss)-JdiffNa);
+	double btp = 1.25 * bt;
+	double a_relp = 0.5 * btp;
+	double Jrel_infp = a_relp * (-ICaL) / (1.0 + pow(1.5 / cajsr, 8.0));
+	if (celltype == 2)
+	{
+		Jrel_infp *= 1.7;
+	}
+	double tau_relp = btp / (1.0 + 0.0123 / cajsr);
+	if (tau_relp < 0.005) tau_relp = 0.005;
+	Jrelp = Jrel_infp - (Jrel_infp - Jrelp) * exp(-dt / tau_relp);
 
-ki+=dt*(-(Ito+IKr+IKs+IK1+IKb+Ist-2.0*INaK)*Acap/(F*vmyo)+JdiffK*vss/vmyo);
-kss+=dt*(-(ICaK)*Acap/(F*vss)-JdiffK);
+	double fJrelp = (1.0 / (1.0 + KmCaMK / CaMKa));
+	Jrel = (1.0 - fJrelp) * Jrelnp + fJrelp * Jrelp;
 
-double Bcai;
-if (celltype==1)
-{
-Bcai=1.0/(1.0+1.3*cmdnmax*kmcmdn/pow(kmcmdn+cai,2.0)+trpnmax*kmtrpn/pow(kmtrpn+cai,2.0));
-}
-else
-{
-Bcai=1.0/(1.0+cmdnmax*kmcmdn/pow(kmcmdn+cai,2.0)+trpnmax*kmtrpn/pow(kmtrpn+cai,2.0));
-}
-cai+=dt*(Bcai*(-(IpCa+ICab-2.0*INaCa_i)*Acap/(2.0*F*vmyo)-Jup*vnsr/vmyo+Jdiff*vss/vmyo));
 
-double Bcass=1.0/(1.0+BSRmax*KmBSR/pow(KmBSR+cass,2.0)+BSLmax*KmBSL/pow(KmBSL+cass,2.0));
-cass+=dt*(Bcass*(-(ICaL-2.0*INaCa_ss)*Acap/(2.0*F*vss)+Jrel*vjsr/vss-Jdiff));
+	// Calcium uptake from cytoplasm to SR
+	double Jupnp = 0.004375 * cai / (cai + 0.00092);
+	double Jupp = 2.75 * 0.004375 * cai / (cai + 0.00092 - 0.00017);
+	if (celltype == 1)
+	{
+		Jupnp *= 1.3;
+		Jupp *= 1.3;
+	}
+	double fJupp = (1.0 / (1.0 + KmCaMK / CaMKa));
+	Jleak = 0.0039375 * cansr / 15.0;
+	Jup = (1.0 - fJupp) * Jupnp + fJupp * Jupp - Jleak;
 
-cansr+=dt*(Jup-Jtr*vjsr/vnsr);
+	// Transfer between NSR and JSR
+	Jtr = (cansr - cajsr) / 100.0;
 
-double Bcajsr=1.0/(1.0+csqnmax*kmcsqn/pow(kmcsqn+cajsr,2.0));
-cajsr+=dt*(Bcajsr*(Jtr-Jrel));
+
+	// Update intracellular sodium concentration
+	nai += dt * (-(INa + INaL + 3.0 * INaCa_i + 3.0 * INaK + INab) * Acap / (F * vmyo) + JdiffNa * vss / vmyo);
+	nass += dt * (-(ICaNa + 3.0 * INaCa_ss) * Acap / (F * vss) - JdiffNa);
+
+	// Update intracellular potassium concentration
+	ki += dt * (-(Ito + IKr + IKs + IK1 + IKb + Ist - 2.0 * INaK) * Acap / (F * vmyo) + JdiffK * vss / vmyo);
+	kss += dt * (-(ICaK) * Acap / (F * vss) - JdiffK);
+
+	// Update cytoplasmic calcium concentration with buffering
+	double Bcai;
+	if (celltype == 1)
+	{
+		Bcai = 1.0 / (1.0 + 1.3 * cmdnmax * kmcmdn / pow(kmcmdn + cai, 2.0) + trpnmax * kmtrpn / pow(kmtrpn + cai, 2.0));
+	}
+	else
+	{
+		Bcai = 1.0 / (1.0 + cmdnmax * kmcmdn / pow(kmcmdn + cai, 2.0) + trpnmax * kmtrpn / pow(kmtrpn + cai, 2.0));
+	}
+	cai += dt * (Bcai * (-(IpCa + ICab - 2.0 * INaCa_i) * Acap / (2.0 * F * vmyo) - Jup * vnsr / vmyo + Jdiff * vss / vmyo));
+
+	// Update subspace calcium concentration with buffering
+	double Bcass = 1.0 / (1.0 + BSRmax * KmBSR / pow(KmBSR + cass, 2.0) + BSLmax * KmBSL / pow(KmBSL + cass, 2.0));
+	cass += dt * (Bcass * (-(ICaL - 2.0 * INaCa_ss) * Acap / (2.0 * F * vss) + Jrel * vjsr / vss - Jdiff));
+
+	// Update NSR calcium concentration
+	cansr += dt * (Jup - Jtr * vjsr / vnsr);
+
+	// Update JSR calcium concentration with calsequestrin buffering
+	double Bcajsr = 1.0 / (1.0 + csqnmax * kmcsqn / pow(kmcsqn + cajsr, 2.0));
+	cajsr += dt * (Bcajsr * (Jtr - Jrel));
 }
 
 void voltage()
 {
-v+=-dt*(INa+INaL+Ito+ICaL+ICaNa+ICaK+IKr+IKs+IK1+INaCa+INaK+INab+IKb+IpCa+ICab+Ist);
+	// Kirchhoff's current law: dV/dt = -I_total / C_membrane
+	v += -dt * (INa + INaL + Ito + ICaL + ICaNa + ICaK + IKr + IKs + IK1 + INaCa + INaK + INab + IKb + IpCa + ICab + Ist);
 }
 
 void stimulus()
 {
-if ((t>(start+n*CL) && t<(start+duration+n*CL-dt)))
+	// Apply rectangular current pulse stimulus
+	if ((t > (start + n * CL) && t < (start + duration + n * CL - dt)))
 	{
-	if (Ist==0)
+		if (Ist == 0)
 		{
-		vrest=v;
-		} 
-	Ist=amp;
-	}    
-else if (t>(start+duration+n*CL-dt))
-	{   
-	Ist=0.0;
-	n=n+1;
+			vrest = v;  // Save resting potential for APD calculation
+		}
+		Ist = amp;
+	}
+	else if (t > (start + duration + n * CL - dt))
+	{
+		Ist = 0.0;
+		n = n + 1;  // Move to next beat
 	}
 }
 
 void dVdt_APD()
 {
-vdot_old=vdot;
-vdot=(v-vo)/dt;
-if (APD_flag==0 && v>-40 && vdot<vdot_old)
+	// Track voltage derivative for APD calculation
+	vdot_old = vdot;
+	vdot = (v - vo) / dt;
+
+	// Detect maximum dV/dt (upstroke peak)
+	if (APD_flag == 0 && v > -40 && vdot < vdot_old)
 	{
-	vdot_max=vdot_old;
-	t_vdot_max=t-dt;
-	APD_flag=1;
+		vdot_max = vdot_old;
+		t_vdot_max = t - dt;
+		APD_flag = 1;  // Start tracking APD
 	}
-if	(APD_flag==1 && v<0.9*vrest)
+
+	// Calculate APD when voltage recovers to 90% of resting
+	if (APD_flag == 1 && v < 0.9 * vrest)
 	{
-	APD=t-t_vdot_max;
-	APD_flag=0;
+		APD = t - t_vdot_max;
+		APD_flag = 0;  // Reset for next beat
 	}
 }
